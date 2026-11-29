@@ -35,10 +35,14 @@ Te_prof = sol_avg[:Tev][1]            # electron temperature (eV)
 phi_prof = sol_avg[:potential][1]     # plasma potential (V)
 ji_prof = sol_avg[:ji][1]           # ion current density (A/m²)
 
-# Derived: neutral and ion number density if available
-# (HallThruster.jl stores these as :nn and :ni)
-ni_prof = sol_avg[:ni][1]           # ion number density (m⁻³)
-nn_prof = sol_avg[:nn][1]           # neutral number density (m⁻³)
+# Ion and neutral number density.
+# Frame layout (HallThruster.jl docs):
+#   frame.ions[:Xe][charge_state].n   → ion density per cell   (charge_state 1 = Xe⁺)
+#   frame.neutrals[:Xe].n             → neutral density per cell
+# sol_avg is time-averaged, so it holds a single frame (frames[end]).
+frame_avg = sol_avg.frames[end]
+ni_prof = frame_avg.ions[:Xe][1].n   # Xe⁺ number density (m⁻³)
+nn_prof = frame_avg.neutrals[:Xe].n  # Xe  number density (m⁻³)
 
 @printf("\n── Plasma Profile ────────────────────────\n")
 @printf("  Grid cells     : %d points\n", length(z_cells))
