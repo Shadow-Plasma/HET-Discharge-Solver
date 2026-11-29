@@ -10,10 +10,10 @@ Run these in order in a single REPL session — each script reads variables left
 | # | File | Description |
 |---|---|---|
 | 0 | `0_ConfigV3.jl` | Automated CONFIG generator — given T and Isp targets, finds optimal (Vd, mdot) and geometry via Nelder-Mead + bisection. Run standalone before the main pipeline. |
-| 1 | `2_My_HET.jl` | Core simulation — geometry, B-field, Config, SimParams, baseline run, thrust sweep, 4-panel plots, Excel export |
-| 2 | `3_2D axisymmetric cross section.jl` | Extracts and bundles plasma profile data into a clean `viz_data` named tuple for downstream visualisation |
-| 3 | `4_Visualise thruster 2d.jl` | 8-panel 2D axisymmetric visualiser — zone shading, plume divergence cones, geometry schematic |
-| 4 | `5_Derived_Quantities.jl` | Derived plasma physics — E-field, ion velocity, Hall parameter, E×B drift, ionisation source + Excel export |
+| 1 | `1_My_HET.jl` | Core simulation — geometry, B-field, Config, SimParams, baseline run, thrust sweep, 4-panel plots, Excel export |
+| 2 | `2_2D axisymmetric cross section.jl` | Extracts and bundles plasma profile data into a clean `viz_data` named tuple for downstream visualisation |
+| 3 | `3_Visualise thruster 2d.jl` | 8-panel 2D axisymmetric visualiser — zone shading, plume divergence cones, geometry schematic |
+| 4 | `4_Derived_Quantities.jl` | Derived plasma physics — E-field, ion velocity, Hall parameter, E×B drift, ionisation source + Excel export |
 
 ---
 
