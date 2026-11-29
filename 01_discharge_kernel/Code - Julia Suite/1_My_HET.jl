@@ -1,3 +1,4 @@
+# MyHET Hall thruster: nominal run, 2D (Vd, mdot) sweep, plots, Excel.  Edit the CONFIG block, then include this file.
 using HallThruster
 using Printf
 using Plots
@@ -5,140 +6,132 @@ using Plots.PlotMeasures
 using XLSX
 
 gr()
+OUT = mkpath(joinpath(@__DIR__, "outputs"))
 
-# ═════════════════════════════════════════════════════════════════════════
-# MyHET_7mN — 7 mN Hall Effect Thruster Simulation
-# HallThruster.jl v0.23.2 | Julia 1.12.6
-# ═════════════════════════════════════════════════════════════════════════
-#                    CONFIGURATION  —  EDIT HERE                        
-# All tuneable parameters live in this block.                           
-# Geometry, B-field, nominal operating point, sweep ranges, and anomalous transport coefficients.                                 
-# The ConfigV3 script provides the optimized outputs for the desired Thrust and Isp. Paste the values below
-# ============================================================================
+const w_new     = 0.0067   # channel width        [m]  — 10 mm
+const ratio     = 0.2841    # w / R_mean           [—]  — keep 0.25–0.35
+const L_w_ratio = 3.123    # channel length / w   [—]  — keep 2.0–3.0
 
-# ── Geometry ──────────────────────────────────────────────────────────────────
-const w_new     = 0.0099   # channel width        [m]  — 10 mm
-const ratio     = 0.3318    # w / R_mean           [—]  — keep 0.25–0.35
-const L_w_ratio = 2.621     # channel length / w   [—]  — keep 2.0–3.0
-
-# ── Magnetic field ────────────────────────────────────────────────────────────
-# B_peak ∝ 1/R_mean; anchored at reference thruster (R=32.5mm → B=180 Gauss)
-const B_ref      = 0.01844    # reference peak B field  [T]
+const B_ref      = 0.01847    # reference peak B field  [T]
 const R_ref      = 0.0325   # reference mean radius   [m]
-const z_peak_frac = 0.900     # B peak as fraction of L [—]  — ionization near exit
-const sigma_frac  = 0.341     # Gaussian width / L      [—]
+const z_peak_frac = 0.919    # B peak as fraction of L [—]  — ionization near exit
+const sigma_frac  = 0.392     # Gaussian width / L      [—]
 
-# ── Nominal operating point ───────────────────────────────────────────────────
-const Vd_nom   = 218      # discharge voltage    [V]
-const mdot_ref = 7.0211703e-07 # anode mass flow rate [kg/s]  — 0.68 mg/s
+const Vd_nom   = 248      # discharge voltage    [V]
+const mdot_ref = 5.6240993e-07 # anode mass flow rate [kg/s]  — 0.68 mg/s
 
-# ── Anomalous transport (TwoZoneBohm) ─────────────────────────────────────────
-# α_inner: inner zone coefficient  |  α_outer: outer zone coefficient
-# Lower values → less cross-field transport → higher efficiency (but may not converge)
 const α_inner = 1/160
 const α_outer = 1/16
 
-# ── 2D sweep ranges ───────────────────────────────────────────────────────────
-const Vd_sweep   = [200.0, 300.0, 400.0, 500.0, 600.0]            # [V]
-const mdot_sweep = [0.5, 0.65, 1.0, 2.0, 3.0, 4.0, 5.0] .* 1e-6  # [kg/s]
+const Vd_sweep   = sort(unique([Float64(Vd_nom); filter(v -> abs(v - Vd_nom) > 15, [200.0, 250.0, 300.0, 350.0, 400.0, 500.0])]))   # [V]
+const mdot_mult  = [0.75, 0.85, 1.0, 1.25, 1.5, 2.0, 2.4]
+const mdot_sweep = mdot_mult .* mdot_ref                                   # [kg/s]
+const flux_lo = 0.4e-3
+const flux_hi = 1.6e-3
+const A_channel = 2π * (w_new / ratio) * w_new       # annulus area at R_mean [m²]
 
-# ── Simulation domain & grid ──────────────────────────────────────────────────
+const g₀ = 9.80665
 const domain_end = 0.05     # domain length [m]  — channel (2.5 cm) + plume
 const n_cells    = 50       # EvenGrid cell count
 
-# ── SimParams: normal vs lean (mdot < 1 mg/s) ────────────────────────────────
-const dt_normal       = 2e-9    # timestep for ṁ ≥ 1 mg/s  [s]
-const dt_lean         = 1e-9    # timestep for ṁ < 1 mg/s  [s]
-const duration_normal = 2e-4   # run duration for ṁ ≥ 1 mg/s  [s]
-const duration_lean   = 4e-4   # run duration for ṁ < 1 mg/s  [s]
-const num_save_normal = 100     # saved snapshots for ṁ ≥ 1 mg/s
-const num_save_lean   = 300     # saved snapshots for ṁ < 1 mg/s
+const dt_normal       = 1e-9
+const dt_lean         = 1e-9
+const duration_normal = 1.2e-3
+const duration_lean   = 1.2e-3
+const num_save_normal = 600
+const num_save_lean   = 600
+const avg_frac        = 0.5      # average over the last 50 % of the run
+const drift_max       = 0.10     # exclude a point if mean thrust differs >10 % between the two halves of the window
 
-# ── Sanity filter for 2D grid ─────────────────────────────────────────────────
 const isp_lo = 600.0    # minimum physical Isp  [s]
-const isp_hi = 3000.0   # maximum physical Isp  [s]
+const isp_hi = 3000.0   # absolute cap  [s] (the ideal-Isp check below is the real limit)
+const e_charge_c = 1.602176634e-19
+const m_Xe_kg    = 2.1801714e-25
+const pdens_max  = 0.6e6  # max discharge power per channel area [W/m²] (SPT-100 ≈ 0.34e6, BHT-200 ≈ 0.43e6) — thermal/erosion practicality
+const eta_max    = 0.70   # anode efficiency above this is not credible for a 1-D Bohm-closure run
 const T_lo   = 0.5e-3   # minimum physical thrust [N]
+const cathode_frac = 0.07   # cathode flow as fraction of anode flow (typical 5–10 %) — for total-flow Isp only
 
-# ══════════════════════════════════════════════════════════════════════════════
-#                       END OF CONFIGURATION
-# NOTE: η_PPU (PPU efficiency) is a hardware property of the power processing
-# unit, NOT a simulation parameter.  Typical range: 0.85–0.90.
-# P_system = P_discharge / η_PPU  (computed in Section 11 as a range)
-# ══════════════════════════════════════════════════════════════════════════════
-# ── DESIGN NOTES ──────────────────────────────────────────────────────────────
-#   Channel width       : w = R_outer - R_inner
-#   Mean radius         : R_mean = w / ratio
-#   Width ratio         : w / R_mean  (healthy: 0.25–0.35)
-#   Length/width ratio  : L / w       (healthy: 2.0–3.0)
-#
-#   Scaling laws:
-#     Isp  ∝  √Vd           → double Vd gives Isp × 1.41
-#     T    ∝  ṁ · √Vd       → double ṁ  gives T  × 2
-#     T/P  ∝  1/√Vd         → higher Vd lowers thrust-per-watt
-#     B_peak ∝ 1/R_mean     → larger thruster needs lower B
-#
-#   Voltage scaling table (η_v ≈ 0.9, Xe):
-#     150 V → Isp ≈  780 s
-#     200 V → Isp ≈  900 s
-#     250 V → Isp ≈ 1005 s  ← nominal
-#     300 V → Isp ≈ 1100 s
-#     400 V → Isp ≈ 1270 s
-#     600 V → Isp ≈ 1560 s
-# ══════════════════════════════════════════════════════════════════════════════
+function steady_avg(s)
+    n  = length(s.t)
+    f0 = max(1, round(Int, (1 - avg_frac) * n) + 1)
+    avg = HallThruster.time_average(s, f0)
+    T   = HallThruster.thrust(s)[f0:end]
+    h   = length(T) ÷ 2
+    m1, m2 = sum(T[1:h]) / h, sum(T[h+1:end]) / (length(T) - h)
+    μ   = sum(T) / length(T)
+    σ   = sqrt(sum((T .- μ) .^ 2) / length(T))
+    return avg, abs(m2 - m1) / max(abs(μ), 1e-12), σ / max(abs(μ), 1e-12)
+end
 
-# ── 1. GEOMETRY ───────────────────────────────────────────────────────────────
 R_mean_new = w_new / ratio
 
-my_geometry = HallThruster.Geometry1D(inner_radius = R_mean_new - w_new/2,
-    outer_radius   = R_mean_new + w_new/2, channel_length = w_new * L_w_ratio,)
+my_geometry = HallThruster.Geometry1D(
+    inner_radius   = R_mean_new - w_new/2,
+    outer_radius   = R_mean_new + w_new/2,
+    channel_length = w_new * L_w_ratio,
+)
 
-# ── 2. MAGNETIC FIELD ─────────────────────────────────────────────────────────
-L = my_geometry.channel_length
-B_max = B_ref * (R_ref / R_mean_new)
-z_peak = z_peak_frac * L 
-sigma = sigma_frac * L 
+for md in mdot_sweep
+    fx = md / A_channel
+    (flux_lo <= fx <= flux_hi) ||
+        @warn @sprintf("sweep ṁ = %.3f mg/s gives anode mass flux %.2e kg/s/m² — outside the practical window [%.1e, %.1e]",
+            md*1e6, fx, flux_lo, flux_hi)
+end
+
+L      = my_geometry.channel_length
+B_max  = B_ref * (R_ref / R_mean_new)
+z_peak = z_peak_frac * L
+sigma  = sigma_frac  * L
 
 z_vec = collect(range(0.0, domain_end, length=100))
 B_vec = B_max .* exp.(.-(z_vec .- z_peak) .^ 2 ./ (2 * sigma^2))
 
-my_Bfield_data = HallThruster.MagneticField(file="", z=z_vec, B=B_vec,)
-
-# ── 3. THRUSTER ───────────────────────────────────────────────────────────────
-my_thruster = HallThruster.Thruster(
-    name="MyHET_7mN",
-    geometry=my_geometry,
-    magnetic_field=my_Bfield_data,
-    shielded=false,
+my_Bfield_data = HallThruster.MagneticField(
+    file = "",
+    z    = z_vec,
+    B    = B_vec,
 )
 
-# ── 4. CONFIG ─────────────────────────────────────────────────────────────────
+my_thruster = HallThruster.Thruster(
+    name           = "MyHET_7mN",
+    geometry       = my_geometry,
+    magnetic_field = my_Bfield_data,
+    shielded       = false,
+)
+
 my_config = HallThruster.Config(
-    thruster=my_thruster,
-    discharge_voltage = Vd_nom,
+    thruster             = my_thruster,
+    discharge_voltage    = Vd_nom,
     anode_mass_flow_rate = mdot_ref,
-    domain=(0.0, domain_end),
-    anom_model=HallThruster.TwoZoneBohm(α_inner, α_outer),
+    domain               = (0.0, domain_end),
+    anom_model           = HallThruster.TwoZoneBohm(α_inner, α_outer),
 )
 
 my_sim = HallThruster.SimParams(
-    grid = HallThruster.EvenGrid(n_cells),
+    grid     = HallThruster.EvenGrid(n_cells),
     num_save = num_save_lean,
-    dt = dt_lean,
+    dt       = dt_lean,
     duration = duration_lean,
 )
 
-# ── 5. RUN NOMINAL ────────────────────────────────────────────────────────────────────
 @printf("Running nominal simulation (%.0f V, %.4f mg/s)...\n", Vd_nom, mdot_ref*1e6)
 @time sol = HallThruster.run_simulation(my_config, my_sim)
 println("Retcode : ", sol.retcode)
 
-# ── 6. NOMINAL RESULTS ────────────────────────────────────────────────────────────────
-sol_avg = HallThruster.time_average(sol)
+sol_avg, drift_nom, osc_nom = steady_avg(sol)
+@printf("Averaging window : last %.0f %% of run | half-to-half thrust drift %.1f %% | oscillation std/mean %.0f %%\n",
+    avg_frac*100, drift_nom*100, osc_nom*100)
+if drift_nom > drift_max
+    @printf("  [!] NOMINAL POINT NOT SETTLED: thrust differs %.0f %% between the two halves of the averaging window\n", drift_nom*100)
+    println("      (the grid excludes this same point). Treat the nominal thrust/Isp below as ±15 % — the discharge is")
+    println("      switching between oscillation modes at this Vd/ṁ. Check discharge-current oscillation before relying on it.")
+end
 
 T   = HallThruster.thrust(sol_avg)[]
 Id  = HallThruster.discharge_current(sol_avg)[]
 η   = HallThruster.anode_eff(sol_avg)[]
-Isp = T / (mdot_ref * 9.81)
+Isp = T / (mdot_ref * g₀)
 P   = Vd_nom * Id
 
 @printf("\n── Nominal Results (%.0f V, %.4f mg/s) ──────────\n", Vd_nom, mdot_ref*1e6)
@@ -148,7 +141,6 @@ P   = Vd_nom * Id
 @printf("Isp               : %.0f s\n",  Isp)
 @printf("Anode efficiency  : %.1f %%\n", η * 100)
 
-# ── 7. 2D PERFORMANCE GRID (Vd x ṁ)  ───────────────────────────────────────────────────────────
 println("\n2D Performance Grid (Vd × ṁ)")
 @printf("%-8s  %-9s  %-10s  %-8s  %-9s  %-9s\n",
     "Vd(V)", "ṁ(mg/s)", "T(mN)", "Isp(s)", "P(W)", "η(%)")
@@ -177,19 +169,24 @@ for Vd in Vd_sweep, mdot in mdot_sweep
     s = HallThruster.run_simulation(cfg, sim)
 
     if s.retcode == :success
-        avg    = HallThruster.time_average(s)
+        avg, drift_sw, osc_sw = steady_avg(s)
         T_sw   = HallThruster.thrust(avg)[]
         Id_sw  = HallThruster.discharge_current(avg)[]
         η_sw   = HallThruster.anode_eff(avg)[]
-        Isp_sw = T_sw / (mdot * 9.81)
+        Isp_sw = T_sw / (mdot * g₀)
         P_sw   = Vd * Id_sw
 
-        if T_sw < T_lo || Isp_sw < isp_lo || Isp_sw > isp_hi
-            @printf("%-8.0f  %-9.3f  UNPHYSICAL (T=%.3f mN, Isp=%.0f s) — skipped\n",
-                Vd, mdot*1e6, T_sw*1e3, Isp_sw)
+        Isp_ideal = sqrt(2 * e_charge_c * Vd / m_Xe_kg) / g₀
+        if drift_sw > drift_max
+            @printf("%-8.0f  %-9.3f  EXCLUDED (not settled: thrust drifts %.0f%% between window halves; T=%.2f mN)\n",
+                Vd, mdot*1e6, drift_sw*100, T_sw*1e3)
+        elseif T_sw < T_lo || Isp_sw < isp_lo || Isp_sw > isp_hi ||
+           Isp_sw > Isp_ideal || η_sw > eta_max || P_sw / A_channel > pdens_max
+            @printf("%-8.0f  %-9.3f  EXCLUDED (T=%.2f mN, Isp=%.0f s [ideal %.0f], η=%.0f%%, P/A=%.0f kW/m² [max %.0f]) — unphysical or thermally impractical\n",
+                Vd, mdot*1e6, T_sw*1e3, Isp_sw, Isp_ideal, η_sw*100, P_sw/A_channel/1e3, pdens_max/1e3)
         else
-            @printf("%-8.0f  %-9.3f  %-10.2f  %-8.0f  %-9.1f  %-9.1f\n",
-                Vd, mdot*1e6, T_sw*1e3, Isp_sw, P_sw, η_sw*100)
+            @printf("%-8.0f  %-9.3f  %-10.2f  %-8.0f  %-9.1f  %-9.1f  osc %.0f%%\n",
+                Vd, mdot*1e6, T_sw*1e3, Isp_sw, P_sw, η_sw*100, osc_sw*100)
             push!(grid_results, (Vd=Vd, mdot=mdot*1e6, T_mN=T_sw*1e3,
                                   Isp=Isp_sw, P_W=P_sw, eta=η_sw*100))
         end
@@ -199,9 +196,8 @@ for Vd in Vd_sweep, mdot in mdot_sweep
 
 end
 
-# ── 9. PLASMA PROFILES (Nominal Point) ───────────────────────────────────────────────────────────
 z_cells = sol_avg.grid .* 100
-exit_x = L*100
+exit_x  = L * 100
 
 p1 = Plots.plot(z_vec .* 100, B_vec .* 1e4,
     xlabel="z (cm)", ylabel="B (Gauss)",
@@ -245,65 +241,62 @@ fig_plasma = Plots.plot(p1, p2, p3, p4,
     left_margin=12mm, right_margin=10mm, top_margin=10mm, bottom_margin=10mm,
 )
 
-savefig(fig_plasma, "MyHET_7mN_plasma.png")
+savefig(fig_plasma, joinpath(OUT, "MyHET_7mN_plasma.png"))
 println("Saved → MyHET_7mN_plasma.png")
 display(fig_plasma)
 
-# ── 9. PERFORMANCE CHARACTERIZATION PLOTS ──────────────────────────────────────────────────────────────────
-# 9.1  T/P vs Isp
 p_tp = Plots.plot(
     xlabel="Isp (s)", ylabel="T/P (mN/W)", title="Thrust/Power vs Isp",
     legend=:topright, titlefontsize=10, guidefontsize=9, margin=6mm,
 )
 for Vd in Vd_sweep
-    rows = sort(filter(r -> r.Vd == Vd, grid_results), by=r -> r.Isp)
-    isempty(rows) && continue
+    rws = sort(filter(r -> r.Vd == Vd, grid_results), by=r -> r.Isp)
+    isempty(rws) && continue
     Plots.plot!(p_tp,
-        [r.Isp for r in rows], [r.T_mN/r.P_W for r in rows],
+        [r.Isp for r in rws], [r.T_mN/r.P_W for r in rws],
         label="$(Int(Vd)) V", linewidth=2, marker=:circle, markersize=4,
     )
 end
 
-# 9.2  Thrust vs mass flow
 p_T = Plots.plot(
     xlabel="Mass flow rate ṁ (mg/s)", ylabel="Thrust (mN)", title="Thrust vs Mass Flow Rate",
     legend=:topleft, titlefontsize=10, guidefontsize=9, margin=6mm,
 )
 for Vd in Vd_sweep
-    rows = sort(filter(r -> r.Vd == Vd, grid_results), by=r -> r.mdot)
-    isempty(rows) && continue
+    rws = sort(filter(r -> r.Vd == Vd, grid_results), by=r -> r.mdot)
+    isempty(rws) && continue
     Plots.plot!(p_T,
-        [r.mdot for r in rows], [r.T_mN for r in rows],
+        [r.mdot for r in rws], [r.T_mN for r in rws],
         label="$(Int(Vd)) V", linewidth=2, marker=:circle, markersize=4,
     )
 end
 
-# 9.3  Isp vs Vd + √Vd theory
 p_isp = Plots.plot(
     xlabel="Discharge voltage Vd (V)", ylabel="Isp (s)", title="Isp vs Discharge Voltage",
-    legend=:topleft, titlefontsize=10, guidefontsize=9, margin=6mm,
+    legend=:bottomright, titlefontsize=10, guidefontsize=9, margin=6mm,
 )
 for mdot in mdot_sweep
-    rows = sort(
+    rws = sort(
         filter(r -> isapprox(r.mdot, mdot*1e6, rtol=1e-3), grid_results),
         by=r -> r.Vd,
     )
-    isempty(rows) && continue
+    isempty(rws) && continue
     Plots.plot!(p_isp,
-        [r.Vd for r in rows], [r.Isp for r in rows],
+        [r.Vd for r in rws], [r.Isp for r in rws],
         label="$(round(mdot*1e6, digits=2)) mg/s",
         linewidth=1.5, marker=:square, markersize=4,
     )
 end
 
-# √Vd theory line — anchored at 300 V, 1.0 mg/s (best-converged reference)
-ref_pts = filter(r -> r.Vd == 300.0 && isapprox(r.mdot, 1.0, rtol=0.01), grid_results)
-isempty(ref_pts) && (ref_pts = filter(r -> r.Vd == 300.0 && isapprox(r.mdot, 0.65, rtol=0.01), grid_results))
+isempty(grid_results) && error("No converged/physical points in the 2D grid — nothing to plot.")
+ref_pts = filter(r -> r.Vd == Float64(Vd_nom) && isapprox(r.mdot, mdot_ref*1e6, rtol=0.01), grid_results)
+isempty(ref_pts) && (ref_pts = [grid_results[1]])
+Vd_anchor   = ref_pts[1].Vd
 Isp_anchor  = ref_pts[1].Isp
-Vd_theory   = collect(range(200.0, 600.0, length=100))
-Isp_theory  = Isp_anchor .* sqrt.(Vd_theory ./ 300.0)
+Vd_theory   = collect(range(minimum(Vd_sweep), maximum(Vd_sweep), length=100))
+Isp_theory  = Isp_anchor .* sqrt.(Vd_theory ./ Vd_anchor)
 Plots.plot!(p_isp, Vd_theory, Isp_theory,
-    label="√Vd theory (anchored 300 V / 1 mg/s)",
+    label="√Vd theory (anchored at nominal)",
     linewidth=2, linestyle=:dash, color=:black,
 )
 
@@ -314,13 +307,10 @@ fig_perf = Plots.plot(p_tp, p_T, p_isp,
     left_margin=12mm, right_margin=8mm, top_margin=10mm, bottom_margin=10mm,
 )
 
-savefig(fig_perf, "MyHET_7mN_performance.png")
+savefig(fig_perf, joinpath(OUT, "MyHET_7mN_performance.png"))
 println("Saved → MyHET_7mN_performance.png")
 display(fig_perf)
 
-# ── 10. EXPORT TO EXCEL ───────────────────────────────────────────────────────
-# Nominal summary pulled from grid_results at (Vd_nom, mdot_ref) for consistency.
-# Falls back to standalone sol if that point was filtered as unphysical.
 nom_grid = filter(r -> r.Vd == Vd_nom && isapprox(r.mdot, mdot_ref*1e6, rtol=0.01),
                   grid_results)
 if !isempty(nom_grid)
@@ -338,9 +328,8 @@ else
     P_nom      = P
 end
 
-XLSX.openxlsx("MyHET_7mN_results.xlsx", mode="w") do xf
+XLSX.openxlsx(joinpath(OUT, "MyHET_7mN_results.xlsx"), mode="w") do xf
 
-    # Sheet 1: Plasma Properties
     sheet1 = xf[1]
     XLSX.rename!(sheet1, "Plasma Properties")
     sheet1["A1"] = "z (cm)"
@@ -357,7 +346,6 @@ XLSX.openxlsx("MyHET_7mN_results.xlsx", mode="w") do xf
         sheet1[i+1, 5] = ji[i]
     end
 
-    # Sheet 2: Performance Summary
     XLSX.addsheet!(xf, "Performance Summary")
     sheet2 = xf[2]
     sheet2["A1"] = "Parameter"
@@ -389,7 +377,6 @@ XLSX.openxlsx("MyHET_7mN_results.xlsx", mode="w") do xf
         sheet2[i+1, 3] = summary_data[i, 3]
     end
 
-    # Sheet 3: 2D Performance Grid
     XLSX.addsheet!(xf, "2D Performance Grid")
     sheet3 = xf[3]
     sheet3["A1"] = "Discharge Voltage (V)"
@@ -410,7 +397,6 @@ XLSX.openxlsx("MyHET_7mN_results.xlsx", mode="w") do xf
         sheet3[i+1, 7] = r.T_mN / r.P_W
     end
 
-    # Sheet 4: Magnetic Field Profile
     XLSX.addsheet!(xf, "Magnetic Field")
     sheet4 = xf[4]
     sheet4["A1"] = "z (m)"
@@ -430,18 +416,14 @@ end
 println("Excel saved → MyHET_7mN_results.xlsx")
 
 
-# ── 11. NOMINAL SUMMARY PRINTOUT ─────────────────────────────────────────────
-const g₀ = 9.80665
-
-# Derived quantities for summary
-Id_sum   = HallThruster.discharge_current(sol_avg)[]   # from solution, not P/V
-η_c_sum  = HallThruster.current_eff(sol_avg)[]         # I_ion / I_d  (physical: 0–1)
-TP_sum   = (T_nom * 1e3) / P_nom                       # mN/W
-P_sys_lo = P_nom / 0.90                                # best-case PPU (η_PPU=90%)
-P_sys_hi = P_nom / 0.85                                # worst-case PPU (η_PPU=85%)
-w_ch     = my_geometry.outer_radius - my_geometry.inner_radius  # channel width
-w_R_sum  = w_ch / R_mean_new                           # width ratio check
-L_w_sum  = L / w_ch                                    # L/w ratio check
+Id_sum   = HallThruster.discharge_current(sol_avg)[]
+η_c_sum  = HallThruster.current_eff(sol_avg)[]
+TP_sum   = (T_nom * 1e3) / P_nom
+P_sys_lo = P_nom / 0.90
+P_sys_hi = P_nom / 0.85
+w_ch     = my_geometry.outer_radius - my_geometry.inner_radius
+w_R_sum  = w_ch / R_mean_new
+L_w_sum  = L / w_ch
 
 println("\n" * repeat("═", 56))
 println("  MyHET_7mN — Nominal Point Summary")
@@ -451,7 +433,9 @@ println("  ── Operating Point ───────────────�
 @printf("  Mass flow rate     :  %.4f mg/s\n",        mdot_ref*1e6)
 println("  ── Performance ──────────────────────────────────")
 @printf("  Thrust             :  %.2f mN\n",          T_nom*1e3)
-@printf("  Isp                :  %.0f s\n",           Isp_nom_xl)
+@printf("  Isp (anode flow)   :  %.0f s\n",           Isp_nom_xl)
+@printf("  Isp (total flow)   :  %.0f s   (cathode = %.0f %% of anode flow)\n",
+        Isp_nom_xl / (1 + cathode_frac), 100*cathode_frac)
 @printf("  Discharge power    :  %.1f W\n",           P_nom)
 @printf("  System power (PPU) :  %.1f – %.1f W  (η_PPU=85–90%%)\n", P_sys_lo, P_sys_hi)
 println("  ── Auxiliary power budget (steady-state, additional to PPU) ─")
